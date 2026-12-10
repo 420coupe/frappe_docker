@@ -1,0 +1,489 @@
+diff --git a/erpnext/accounts/doctype/bank/bank.js b/erpnext/accounts/doctype/bank/bank.js
+index e189ec70..9ebb9ea6 100644
+--- a/erpnext/accounts/doctype/bank/bank.js
++++ b/erpnext/accounts/doctype/bank/bank.js
+@@ -14,10 +14,33 @@ frappe.ui.form.on("Bank", {
+ 			frm.set_df_property("address_and_contact", "hidden", 0);
+ 			frappe.contacts.render_address_and_contact(frm);
+ 		}
+-		if (frm.doc.plaid_access_token) {
+-			frm.add_custom_button(__("Refresh Plaid Link"), () => {
+-				new erpnext.integrations.refreshPlaidLink(frm.doc.name);
+-			});
++
++		// Show one "Refresh Plaid Link" button per Plaid Item linked to this bank.
++		// This correctly handles multiple logins to the same institution.
++		if (!frm.doc.__islocal) {
++			frappe.db
++				.get_list("Plaid Item", {
++					filters: { bank: frm.doc.name },
++					fields: ["name", "institution_name"],
++				})
++				.then((items) => {
++					items.forEach((item) => {
++						const label = item.institution_name
++							? __("Refresh Plaid Link — {0}", [item.institution_name])
++							: __("Refresh Plaid Link");
++						frm.add_custom_button(label, () => {
++							new erpnext.integrations.refreshPlaidLink({ plaid_item: item.name });
++						});
++					});
++
++					// Legacy fallback: bank has plaid_access_token but no Plaid Item records yet.
++					// Only the bank name is sent; the server looks the token up itself.
++					if (items.length === 0 && frm.doc.plaid_access_token) {
++						frm.add_custom_button(__("Refresh Plaid Link"), () => {
++							new erpnext.integrations.refreshPlaidLink({ bank: frm.doc.name });
++						});
++					}
++				});
+ 		}
+ 	},
+ });
+@@ -42,7 +65,13 @@ let add_fields_to_mapping_table = function (frm) {
+ };
+ 
+ erpnext.integrations.refreshPlaidLink = class refreshPlaidLink {
+-	constructor(bank) {
++	/**
++	 * @param {Object} opts
++	 * @param {string} [opts.plaid_item] - Name of the Plaid Item document (preferred)
++	 * @param {string} [opts.bank] - Name of the Bank (legacy fallback, token stored on the Bank)
++	 */
++	constructor({ plaid_item = null, bank = null } = {}) {
++		this.plaid_item = plaid_item;
+ 		this.bank = bank;
+ 		this.plaidUrl = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
+ 		this.init_config();
+@@ -55,10 +84,12 @@ erpnext.integrations.refreshPlaidLink = class refreshPlaidLink {
+ 	}
+ 
+ 	async get_link_token_for_update() {
+-		const token = frappe.xcall(
++		const params = this.plaid_item ? { plaid_item: this.plaid_item } : { bank: this.bank };
++
++		// the server method is POST only, so no request type is passed (xcall defaults to POST)
++		const token = await frappe.xcall(
+ 			"erpnext.erpnext_integrations.doctype.plaid_settings.plaid_settings.get_link_token_for_update",
+-			{ bank: this.bank },
+-			"GET"
++			params
+ 		);
+ 		if (!token) {
+ 			frappe.throw(__("Cannot retrieve link token for update. Check Error Log for more information"));
+@@ -104,7 +135,7 @@ erpnext.integrations.refreshPlaidLink = class refreshPlaidLink {
+ 			// eslint-disable-line no-undef
+ 			env: me.plaid_env,
+ 			token: me.token,
+-			onSuccess: me.plaid_success,
++			onSuccess: (token, response) => me.plaid_success(token, response),
+ 		});
+ 	}
+ 
+@@ -123,6 +154,7 @@ erpnext.integrations.refreshPlaidLink = class refreshPlaidLink {
+ 				"erpnext.erpnext_integrations.doctype.plaid_settings.plaid_settings.update_bank_account_ids",
+ 				{
+ 					response: response,
++					plaid_item: this.plaid_item,
+ 				}
+ 			)
+ 			.then(() => {
+diff --git a/erpnext/accounts/doctype/bank_account/bank_account.json b/erpnext/accounts/doctype/bank_account/bank_account.json
+index 3cf78a98..8a7183d7 100644
+--- a/erpnext/accounts/doctype/bank_account/bank_account.json
++++ b/erpnext/accounts/doctype/bank_account/bank_account.json
+@@ -36,6 +36,7 @@
+   "contact_html",
+   "integration_details_section",
+   "integration_id",
++  "plaid_item",
+   "last_integration_date",
+   "column_break_27",
+   "mask"
+@@ -200,6 +201,15 @@
+    "read_only": 1,
+    "unique": 1
+   },
++  {
++   "fieldname": "plaid_item",
++   "fieldtype": "Link",
++   "hidden": 1,
++   "label": "Plaid Item",
++   "no_copy": 1,
++   "options": "Plaid Item",
++   "read_only": 1
++  },
+   {
+    "description": "Change this date manually to setup the next synchronization start date",
+    "fieldname": "last_integration_date",
+@@ -281,7 +291,7 @@
+    "link_fieldname": "default_bank_account"
+   }
+  ],
+- "modified": "2026-08-21 23:11:39.585456",
++ "modified": "2026-12-10 12:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "Accounts",
+  "name": "Bank Account",
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_item/__init__.py b/erpnext/erpnext_integrations/doctype/plaid_item/__init__.py
+new file mode 100644
+index 00000000..e69de29b
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.json b/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.json
+new file mode 100644
+index 00000000..6690601b
+--- /dev/null
++++ b/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.json
+@@ -0,0 +1,76 @@
++{
++  "actions": [],
++  "autoname": "field:item_id",
++  "creation": "2024-01-01 00:00:00.000000",
++  "doctype": "DocType",
++  "document_type": "Setup",
++  "engine": "InnoDB",
++  "field_order": [
++    "item_id",
++    "institution_name",
++    "bank",
++    "access_token",
++    "last_sync"
++  ],
++  "fields": [
++    {
++      "fieldname": "item_id",
++      "fieldtype": "Data",
++      "label": "Plaid Item ID",
++      "no_copy": 1,
++      "read_only": 1,
++      "reqd": 1,
++      "unique": 1
++    },
++    {
++      "fieldname": "institution_name",
++      "fieldtype": "Data",
++      "label": "Institution Name",
++      "read_only": 1
++    },
++    {
++      "fieldname": "bank",
++      "fieldtype": "Link",
++      "label": "Bank",
++      "options": "Bank",
++      "reqd": 1
++    },
++    {
++      "fieldname": "access_token",
++      "fieldtype": "Password",
++      "label": "Access Token",
++      "no_copy": 1
++    },
++    {
++      "fieldname": "last_sync",
++      "fieldtype": "Datetime",
++      "label": "Last Sync",
++      "read_only": 1
++    }
++  ],
++  "links": [],
++  "modified": "2026-05-03 00:00:00.000000",
++  "modified_by": "Administrator",
++  "module": "ERPNext Integrations",
++  "name": "Plaid Item",
++  "owner": "Administrator",
++  "permissions": [
++    {
++      "create": 1,
++      "delete": 1,
++      "email": 1,
++      "export": 1,
++      "print": 1,
++      "read": 1,
++      "report": 1,
++      "role": "Accounts Manager",
++      "share": 1,
++      "write": 1
++    }
++  ],
++  "sort_field": "creation",
++  "sort_order": "DESC",
++  "states": [],
++  "title_field": "institution_name",
++  "track_changes": 1
++}
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.py b/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.py
+new file mode 100644
+index 00000000..7c83be0b
+--- /dev/null
++++ b/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.py
+@@ -0,0 +1,23 @@
++# Copyright (c) 2024, Frappe Technologies Pvt. Ltd. and contributors
++# For license information, please see license.txt
++
++from frappe.model.document import Document
++
++
++class PlaidItem(Document):
++	# begin: auto-generated types
++	# This code is auto-generated. Do not modify anything in this block.
++
++	from typing import TYPE_CHECKING
++
++	if TYPE_CHECKING:
++		from frappe.types import DF
++
++		access_token: DF.Password | None
++		bank: DF.Link
++		institution_name: DF.Data | None
++		item_id: DF.Data
++		last_sync: DF.Datetime | None
++
++	# end: auto-generated types
++	pass
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py
+index 01e990c3..15a5ce04 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py
++++ b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py
+@@ -25,7 +25,8 @@ class PlaidConnector:
+ 			frappe.log_error("Plaid: Public token is missing")
+ 		response = self.client.Item.public_token.exchange(public_token)
+ 		access_token = response["access_token"]
+-		return access_token
++		item_id = response["item_id"]
++		return access_token, item_id
+ 
+ 	def get_token_request(self, update_mode=False):
+ 		country_codes = (
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.js b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.js
+index 60264b78..933bb954 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.js
++++ b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.js
+@@ -115,7 +115,7 @@ erpnext.integrations.plaidLink = class plaidLink {
+ 			product: me.product,
+ 			env: me.plaid_env,
+ 			token: me.token,
+-			onSuccess: me.plaid_success,
++			onSuccess: (token, response) => me.plaid_success(token, response),
+ 		});
+ 	}
+ 
+@@ -154,8 +154,9 @@ erpnext.integrations.plaidLink = class plaidLink {
+ 							"erpnext.erpnext_integrations.doctype.plaid_settings.plaid_settings.add_bank_accounts",
+ 							{
+ 								response: response,
+-								bank: result,
++								bank: result.bank,
+ 								company: me.company,
++								plaid_item: result.plaid_item,
+ 							}
+ 						);
+ 					})
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+index d939ef9b..220b46c7 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
++++ b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+@@ -62,7 +62,7 @@ def add_institution(token: str, response: str | dict):
+ 	response = frappe.parse_json(response)
+ 
+ 	plaid = PlaidConnector()
+-	access_token = plaid.get_access_token(token)
++	access_token, item_id = plaid.get_access_token(token)
+ 	bank = None
+ 
+ 	if not frappe.db.exists("Bank", response["institution"]["name"]):
+@@ -71,7 +71,6 @@ def add_institution(token: str, response: str | dict):
+ 				{
+ 					"doctype": "Bank",
+ 					"bank_name": response["institution"]["name"],
+-					"plaid_access_token": access_token,
+ 				}
+ 			)
+ 			bank.insert()
+@@ -80,14 +79,38 @@ def add_institution(token: str, response: str | dict):
+ 			frappe.log_error("Plaid Link Error")
+ 	else:
+ 		bank = frappe.get_doc("Bank", response["institution"]["name"])
+-		bank.plaid_access_token = access_token
+ 		bank.save()
+ 
+-	return bank
++	if not bank:
++		frappe.throw(_("Could not create the Bank while linking with Plaid."), title=_("Plaid Link Failed"))
++
++	# Create or update Plaid Item keyed by Plaid's item_id (not institution name).
++	# This allows multiple logins to the same institution without overwriting each other.
++	if frappe.db.exists("Plaid Item", item_id):
++		plaid_item = frappe.get_doc("Plaid Item", item_id)
++		plaid_item.access_token = access_token
++		plaid_item.institution_name = response["institution"]["name"]
++		plaid_item.bank = bank.name
++		plaid_item.save()
++	else:
++		plaid_item = frappe.get_doc(
++			{
++				"doctype": "Plaid Item",
++				"item_id": item_id,
++				"institution_name": response["institution"]["name"],
++				"bank": bank.name,
++				"access_token": access_token,
++			}
++		)
++		plaid_item.insert()
++
++	return {"bank": bank.as_dict(), "plaid_item": plaid_item.name}
+ 
+ 
+ @frappe.whitelist(methods=["POST"])
+-def add_bank_accounts(response: str | dict, bank: str | dict, company: str):
++def add_bank_accounts(
++	response: str | dict, bank: str | dict, company: str, plaid_item: str | None = None
++):
+ 	frappe.has_permission("Plaid Settings", throw=True)
+ 
+ 	response = frappe.parse_json(response)
+@@ -143,6 +166,7 @@ def add_bank_accounts(response: str | dict, bank: str | dict, company: str):
+ 						"integration_id": account["id"],
+ 						"is_company_account": 1,
+ 						"company": company,
++						"plaid_item": plaid_item,
+ 					}
+ 				)
+ 				new_account.insert(set_name=append_number_if_name_exists("Bank Account", bank_account_name))
+@@ -167,16 +191,17 @@ def add_bank_accounts(response: str | dict, bank: str | dict, company: str):
+ 			frappe.db.savepoint("plaid_update_account")
+ 			try:
+ 				existing_account = frappe.get_doc("Bank Account", existing_bank_account)
+-				existing_account.update(
+-					{
+-						"bank": bank["bank_name"],
+-						"account_name": account["name"],
+-						"account_type": account.get("type", ""),
+-						"account_subtype": account.get("subtype", ""),
+-						"mask": account.get("mask", ""),
+-						"integration_id": account["id"],
+-					}
+-				)
++				update_data = {
++					"bank": bank["bank_name"],
++					"account_name": account["name"],
++					"account_type": account.get("type", ""),
++					"account_subtype": account.get("subtype", ""),
++					"mask": account.get("mask", ""),
++					"integration_id": account["id"],
++				}
++				if plaid_item:
++					update_data["plaid_item"] = plaid_item
++				existing_account.update(update_data)
+ 				existing_account.save()
+ 				result.append(existing_bank_account)
+ 			except Exception:
+@@ -268,12 +293,22 @@ def get_transactions(bank, bank_account=None, start_date=None, end_date=None):
+ 
+ 	if bank_account:
+ 		related_bank = frappe.db.get_values(
+-			"Bank Account", bank_account, ["bank", "integration_id"], as_dict=True
+-		)
+-		access_token = get_decrypted_password(
+-			"Bank", related_bank[0].bank, "plaid_access_token", raise_exception=False
++			"Bank Account", bank_account, ["bank", "integration_id", "plaid_item"], as_dict=True
+ 		)
+-		account_id = related_bank[0].integration_id
++		plaid_item_name = related_bank[0].plaid_item if related_bank else None
++		account_id = related_bank[0].integration_id if related_bank else None
++
++		if plaid_item_name:
++			access_token = get_decrypted_password(
++				"Plaid Item", plaid_item_name, "access_token", raise_exception=False
++			)
++		elif related_bank:
++			# Backward compat: fall back to Bank.plaid_access_token and lazily migrate
++			access_token = get_decrypted_password(
++				"Bank", related_bank[0].bank, "plaid_access_token", raise_exception=False
++			)
++			if access_token:
++				_lazy_migrate_plaid_item(bank_account, related_bank[0].bank, access_token)
+ 	else:
+ 		access_token = get_decrypted_password("Bank", bank, "plaid_access_token", raise_exception=False)
+ 		account_id = None
+@@ -292,6 +327,34 @@ def get_transactions(bank, bank_account=None, start_date=None, end_date=None):
+ 	return transactions
+ 
+ 
++def _lazy_migrate_plaid_item(bank_account, bank_name, access_token):
++	"""Lazily create a Plaid Item for Bank Accounts that predate the Plaid Item doctype.
++	On the first sync of a legacy account, this creates a synthetic Plaid Item using the
++	Bank.plaid_access_token and links it to the Bank Account."""
++	try:
++		# If a Plaid Item already exists for this bank, reuse it
++		existing = frappe.db.get_value("Plaid Item", {"bank": bank_name}, "name")
++		if existing:
++			frappe.db.set_value("Bank Account", bank_account, "plaid_item", existing)
++			return
++
++		# Create a synthetic Plaid Item (item_id is unknown for legacy tokens)
++		synthetic_item_id = "migrated-{}".format(frappe.generate_hash(bank_name, length=16))
++		plaid_item = frappe.get_doc(
++			{
++				"doctype": "Plaid Item",
++				"item_id": synthetic_item_id,
++				"institution_name": bank_name,
++				"bank": bank_name,
++				"access_token": access_token,
++			}
++		)
++		plaid_item.insert(ignore_permissions=True)
++		frappe.db.set_value("Bank Account", bank_account, "plaid_item", plaid_item.name)
++	except Exception:
++		frappe.log_error("Plaid lazy migration error")
++
++
+ def new_bank_transaction(transaction):
+ 	result = []
+ 
+@@ -376,15 +439,27 @@ def enqueue_synchronization():
+ 
+ 
+ @frappe.whitelist(methods=["POST"])
+-def get_link_token_for_update(bank: str):
++def get_link_token_for_update(bank: str | None = None, plaid_item: str | None = None):
+ 	# mints a link token at Plaid, so this creates state at the provider even though it writes
+-	# nothing here.
++	# nothing here. The access token is always looked up on the server: from the Plaid Item when
++	# one is given, otherwise from the legacy Bank.plaid_access_token field.
+ 	frappe.has_permission("Plaid Settings", throw=True)
+-	frappe.has_permission("Bank", "read", bank, throw=True)
+ 
+-	access_token = get_decrypted_password("Bank", bank, "plaid_access_token", raise_exception=False)
+-	if not access_token:
+-		frappe.throw(_("Bank {0} is not linked with Plaid").format(bank))
++	access_token = None
++	if plaid_item:
++		frappe.has_permission("Plaid Item", "read", plaid_item, throw=True)
++		access_token = get_decrypted_password(
++			"Plaid Item", plaid_item, "access_token", raise_exception=False
++		)
++		if not access_token:
++			frappe.throw(_("Plaid Item {0} has no access token").format(plaid_item))
++	elif bank:
++		frappe.has_permission("Bank", "read", bank, throw=True)
++		access_token = get_decrypted_password("Bank", bank, "plaid_access_token", raise_exception=False)
++		if not access_token:
++			frappe.throw(_("Bank {0} is not linked with Plaid").format(bank))
++	else:
++		frappe.throw(_("Either a Plaid Item or a Bank is required to refresh a Plaid link"))
+ 
+ 	plaid = PlaidConnector(access_token)
+ 	return plaid.get_link_token(update_mode=True)
+@@ -405,11 +480,11 @@ def get_company(bank_account_name):
+ 
+ 
+ @frappe.whitelist(methods=["POST"])
+-def update_bank_account_ids(response: str | dict):
++def update_bank_account_ids(response: str | dict, plaid_item: str | None = None):
+ 	frappe.has_permission("Plaid Settings", throw=True)
+ 
+ 	data = frappe.parse_json(response)
+ 	institution_name = data["institution"]["name"]
+ 	bank = frappe.get_doc("Bank", institution_name).as_dict()
+ 	bank_account_name = f"{data['account']['name']} - {institution_name}"
+-	return add_bank_accounts(response, bank, get_company(bank_account_name))
++	return add_bank_accounts(response, bank, get_company(bank_account_name), plaid_item=plaid_item)

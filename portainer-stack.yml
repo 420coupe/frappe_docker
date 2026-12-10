@@ -10,7 +10,9 @@
 #
 # ── Required variables (set in Portainer > Stack > Environment variables) ────
 #
-#   ERPNEXT_VERSION   ERPNext release tag, e.g. v16.16.0
+#   ERPNEXT_VERSION   Tag of the official frappe/erpnext image to build on.
+#                     This branch targets "develop" (v17 dev, PostgreSQL support).
+#                     The v16 setup lives on the main branch.
 #   DB_HOST           Supabase session pooler host
 #                     e.g. aws-0-us-east-1.pooler.supabase.com
 #                     Use the SESSION pooler (port 5432), NOT the transaction
@@ -29,7 +31,10 @@
 #   PROXY_READ_TIMEOUT       120 (seconds, increase for slow reports)
 #   CLIENT_MAX_BODY_SIZE     50m (increase for large file uploads)
 #   RESTART_POLICY           unless-stopped (default)
-#   CUSTOM_IMAGE             frappe/erpnext (default, override for custom builds)
+#   CUSTOM_IMAGE             erpnext-supabase (default). Name given to the image this
+#                            stack builds. Keep it different from frappe/erpnext, or
+#                            the patched build takes the name of the official image
+#                            and the next rebuild starts from the patched copy.
 #   CUSTOM_TAG               (defaults to ERPNEXT_VERSION)
 #   NPM_NETWORK              nginxproxymanager_default (default)
 #
@@ -57,7 +62,7 @@ x-image: &image
     dockerfile: Dockerfile
     args:
       ERPNEXT_VERSION: ${ERPNEXT_VERSION}
-  image: ${CUSTOM_IMAGE:-frappe/erpnext}:${CUSTOM_TAG:-$ERPNEXT_VERSION}
+  image: ${CUSTOM_IMAGE:-erpnext-supabase}:${CUSTOM_TAG:-$ERPNEXT_VERSION}
   pull_policy: build
   restart: ${RESTART_POLICY:-unless-stopped}
 
@@ -67,13 +72,13 @@ x-image: &image
 x-db-ssl: &db_ssl
   PGSSLMODE: ${DB_SSL_MODE:-require}
 
-# Supabase PostgreSQL compatibility patches.
-# These files override Frappe source to fix issues with the session pooler:
-#   setup_db.py — fixes cur_db_name, ALTER DATABASE OWNER TO, and psql bootstrap
-#   goal.py     — fixes AmbiguousFunction: sum(unknown) on PG dashboard widgets
-# Scoped to v16.16.0. Re-copy from container if ERPNEXT_VERSION is bumped:
-#   docker cp erpnext-backend-1:/home/frappe/frappe-bench/apps/frappe/frappe/database/postgres/setup_db.py patches/frappe/database/postgres/setup_db.py
-#   docker cp erpnext-backend-1:/home/frappe/frappe-bench/apps/frappe/frappe/utils/goal.py patches/frappe/utils/goal.py
+# Custom patches (Supabase site creation, Plaid Item) are applied at build time by the
+# root Dockerfile from the *.patch files in patches/. The build stops if a patch no
+# longer fits the base image. See patches/README.md.
+#
+# The base image tag "develop" moves. Docker keeps using the copy it already pulled, so
+# to move to a newer develop build: docker pull frappe/erpnext:develop, redeploy this
+# stack, then run "bench --site all migrate" in the backend container.
 
 x-backend-defaults: &backend_defaults
   <<: *image

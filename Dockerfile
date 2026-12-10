@@ -1,63 +1,39 @@
-ARG ERPNEXT_VERSION=v16.17.0
+ARG ERPNEXT_VERSION=develop
 FROM frappe/erpnext:${ERPNEXT_VERSION}
 
-# Supabase/PostgreSQL session pooler compatibility patches.
-# Baked into the image at build time to avoid file bind mount fragility.
+# Custom changes on top of the official image, kept as unified diffs in patches/.
 #
-# setup_db.py:            fixes cur_db_name, ALTER DATABASE OWNER TO, psql bootstrap creds
-# goal.py:                fixes AmbiguousFunction sum(unknown) on PG dashboard widgets
-# financial_statements.py: guards FORCE INDEX (MySQL-only) from PostgreSQL
-# pricing_rule/utils.py:  IFNULL → COALESCE (ANSI SQL)
-# pos_register.py:        IF()/IFNULL → CASE WHEN/COALESCE (ANSI SQL)
-# number_card.py:         order_by=None on aggregate get_list (PostgreSQL GroupingError)
-# trends.py:              IF() → CASE WHEN (Sales Order/Purchase Order/Invoice Trends reports)
-# payment_entry.py:       IF()/IFNULL → COALESCE(NULLIF())/COALESCE (ANSI SQL)
-# sales_order_analysis.py: IF()/IFNULL/DATEDIFF → CASE WHEN/COALESCE/db_type conditional
-# inactive_customers.py:  IF()/DATEDIFF/single-quoted aliases → CASE WHEN/db_type conditional
-# inactive_sales_items.py: DATEDIFF → db_type conditional
-# supplier_scorecard_variable.py: DATEDIFF (4 occurrences) → db_type conditional
+#   patches/frappe/0001-supabase-site-creation.patch
+#       Supabase session pooler support for site creation, restore and drop
+#       (frappe/database/postgres/setup_db.py).
+#   patches/erpnext/0001-plaid-item-per-login.patch
+#       Plaid Item doctype: one access token per Plaid login instead of one per Bank,
+#       so several logins to the same institution do not overwrite each other.
 #
-# When upgrading ERPNEXT_VERSION, re-copy base files from the new image,
-# re-apply patches, then rebuild:
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/frappe/frappe/database/postgres/setup_db.py \
-#     > patches/frappe/database/postgres/setup_db.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/frappe/frappe/utils/goal.py \
-#     > patches/frappe/utils/goal.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/erpnext/erpnext/accounts/report/financial_statements.py \
-#     > patches/erpnext/accounts/report/financial_statements.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/erpnext/erpnext/accounts/doctype/pricing_rule/utils.py \
-#     > patches/erpnext/accounts/doctype/pricing_rule/utils.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/erpnext/erpnext/accounts/report/pos_register/pos_register.py \
-#     > patches/erpnext/accounts/report/pos_register/pos_register.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/frappe/frappe/desk/doctype/number_card/number_card.py \
-#     > patches/frappe/desk/doctype/number_card/number_card.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/erpnext/erpnext/controllers/trends.py \
-#     > patches/erpnext/controllers/trends.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/erpnext/erpnext/accounts/doctype/payment_entry/payment_entry.py \
-#     > patches/erpnext/accounts/doctype/payment_entry/payment_entry.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/erpnext/erpnext/selling/report/sales_order_analysis/sales_order_analysis.py \
-#     > patches/erpnext/selling/report/sales_order_analysis/sales_order_analysis.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/erpnext/erpnext/selling/report/inactive_customers/inactive_customers.py \
-#     > patches/erpnext/selling/report/inactive_customers/inactive_customers.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/erpnext/erpnext/accounts/report/inactive_sales_items/inactive_sales_items.py \
-#     > patches/erpnext/accounts/report/inactive_sales_items/inactive_sales_items.py
-#   docker run --rm --entrypoint="" frappe/erpnext:<newver> \
-#     cat /home/frappe/frappe-bench/apps/erpnext/erpnext/buying/doctype/supplier_scorecard_variable/supplier_scorecard_variable.py \
-#     > patches/erpnext/buying/doctype/supplier_scorecard_variable/supplier_scorecard_variable.py
+# The patches are applied with `git apply`, which is all-or-nothing per patch:
+# if the upstream files have changed so that a patch no longer fits, the build
+# stops here instead of silently replacing newer upstream code with older copies.
+# See patches/README.md for how to refresh a patch when that happens.
+#
+# The old whole-file SQL compatibility copies (v16 era) are gone on purpose:
+# the develop branch (v17) handles PostgreSQL in those files itself.
 
-# Apply all frappe patches in a single layer (patches/frappe/ mirrors .../apps/frappe/frappe/)
-COPY --chown=frappe:frappe patches/frappe/ /home/frappe/frappe-bench/apps/frappe/frappe/
+COPY --chown=frappe:frappe patches/ /tmp/patches/
 
-# Apply all erpnext patches in a single layer (patches/erpnext/ mirrors .../apps/erpnext/erpnext/)
-COPY --chown=frappe:frappe patches/erpnext/ /home/frappe/frappe-bench/apps/erpnext/erpnext/
+RUN set -eu; \
+    bench_dir=/home/frappe/frappe-bench; \
+    echo "Base image app revisions:"; \
+    cat "${bench_dir}/app-revisions.json" 2>/dev/null || echo "(app-revisions.json not present in this image)"; \
+    for app in frappe erpnext; do \
+        cd "${bench_dir}/apps/${app}"; \
+        for p in /tmp/patches/${app}/*.patch; do \
+            [ -e "$p" ] || continue; \
+            if git apply --reverse --check "$p" 2>/dev/null; then \
+                echo "ALREADY APPLIED (base image already contains it): ${p}"; \
+            else \
+                echo "APPLYING: ${p}"; \
+                git apply --verbose "$p"; \
+            fi; \
+        done; \
+    done; \
+    rm -rf /tmp/patches
