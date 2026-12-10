@@ -9,6 +9,9 @@ FROM frappe/erpnext:${ERPNEXT_VERSION}
 #   patches/erpnext/0001-plaid-item-per-login.patch
 #       Plaid Item doctype: one access token per Plaid login instead of one per Bank,
 #       so several logins to the same institution do not overwrite each other.
+#   patches/erpnext/0002-postgres-zero-portion-payment-terms-migration.patch
+#       Lets one upstream migration patch run on PostgreSQL (UPDATE ... JOIN is
+#       MariaDB-only). Without it `bench migrate` from v16 stops at that patch.
 #
 # The patches are applied with `git apply`, which is all-or-nothing per patch:
 # if the upstream files have changed so that a patch no longer fits, the build

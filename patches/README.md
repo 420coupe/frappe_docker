@@ -4,10 +4,11 @@ The root `Dockerfile` builds `FROM frappe/erpnext:${ERPNEXT_VERSION}` and applie
 `*.patch` file in this folder with `git apply`. Paths inside a patch are relative to the app
 repository root (`apps/frappe` or `apps/erpnext` in the image).
 
-| Patch                                      | What it does                                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `frappe/0001-supabase-site-creation.patch` | Supabase session pooler support in `frappe/database/postgres/setup_db.py`: connect the root login to the `postgres` database (the pooler login `postgres.<project-ref>` is not a database name), import the schema with the root login, skip `ALTER DATABASE ... OWNER TO`, and "single-site mode" when the site's `db_name` is `postgres`. |
-| `erpnext/0001-plaid-item-per-login.patch`  | New `Plaid Item` doctype holding one Plaid access token per login, a `plaid_item` link on Bank Account, and the Plaid Settings / Bank form changes that use it.                                                                                                                                                                             |
+| Patch                                                              | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `frappe/0001-supabase-site-creation.patch`                         | Supabase session pooler support in `frappe/database/postgres/setup_db.py`: connect the root login to the `postgres` database (the pooler login `postgres.<project-ref>` is not a database name), import the schema with the root login, skip `ALTER DATABASE ... OWNER TO`, and "single-site mode" when the site's `db_name` is `postgres`.                                                                                                  |
+| `erpnext/0001-plaid-item-per-login.patch`                          | New `Plaid Item` doctype holding one Plaid access token per login, a `plaid_item` link on Bank Account, and the Plaid Settings / Bank form changes that use it.                                                                                                                                                                                                                                                                              |
+| `erpnext/0002-postgres-zero-portion-payment-terms-migration.patch` | Makes one upstream migration patch (`erpnext.patches.v16_0.set_outstanding_for_zero_portion_payment_terms`) run on PostgreSQL. Upstream writes it as `UPDATE ... JOIN`, which PostgreSQL rejects, so `bench migrate` from v16 stops there. The patch adds an `UPDATE ... FROM` version for PostgreSQL and leaves the MariaDB path as it was. Delete this file once upstream fixes it (the build will then stop with "patch does not apply"). |
 
 ## What the patches were made against
 
@@ -38,7 +39,7 @@ image ships, so on a newer base they silently downgrade those files. They were r
   `sales_order_analysis.py`) and the two Frappe dashboard files (`number_card.py`,
   `goal.py`). On develop these already use the query builder (`IfNull`, `DateDiff`,
   `order_by=None`, no `FORCE INDEX` on PostgreSQL), so the fixes are upstream.
-- the two patch files above, for the changes that are still needed.
+- the patch files above, for the changes that are still needed.
 
 The old files are still on the `main` branch for the v16 image.
 
@@ -75,3 +76,22 @@ hardening of the Plaid endpoints:
   `frappe.db.get_value` no longer returns a usable token);
 - `get_link_token_for_update` takes `plaid_item` or `bank` and looks the token up on the
   server. The browser never sends an access token.
+
+## How this was checked (2026-12-10)
+
+On a throwaway PostgreSQL 17 server, with the image built from this branch on
+`frappe/erpnext:develop` (frappe `f7bd3fc`, erpnext `c0a663c`):
+
+- Fresh site: `bench new-site` with the same options as in `portainer-stack.yml`, setup
+  wizard, journal entries, an inter-company journal entry pair, Trial Balance, Balance
+  Sheet, Profit and Loss, General Ledger and Consolidated Financial Statement, then
+  `bench migrate`, `bench backup` and `bench restore`.
+- Upgrade: a site created with the `main` branch image (v16.20.0) with companies, bank
+  accounts, a Plaid Item, a legacy Plaid token on a Bank and a draft journal entry, then
+  switched to this image and `bench --site all migrate`. The draft entry that cannot be
+  submitted on v16 posts afterwards and the Plaid tokens are still readable.
+- Plaid code paths with a stand-in for the Plaid API: two logins to one bank, sync per
+  account, refresh by Plaid Item, and the legacy fallback.
+
+Not checked: a real Supabase database (pooler login, single-site mode) and the real Plaid
+API.

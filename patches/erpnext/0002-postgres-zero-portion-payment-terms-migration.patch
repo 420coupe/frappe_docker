@@ -1,0 +1,48 @@
+diff --git a/erpnext/patches/v16_0/set_outstanding_for_zero_portion_payment_terms.py b/erpnext/patches/v16_0/set_outstanding_for_zero_portion_payment_terms.py
+index 6bc9a9ab..a5ea3d8d 100644
+--- a/erpnext/patches/v16_0/set_outstanding_for_zero_portion_payment_terms.py
++++ b/erpnext/patches/v16_0/set_outstanding_for_zero_portion_payment_terms.py
+@@ -1,10 +1,16 @@
+ import frappe
+ from frappe.query_builder import DocType
+ 
++PARENT_DOCTYPES = ("Sales Invoice", "Purchase Invoice", "Sales Order", "Purchase Order")
++
+ 
+ def execute():
++	if frappe.db.db_type == "postgres":
++		# PostgreSQL has no UPDATE ... JOIN; the same update is written with UPDATE ... FROM.
++		return execute_on_postgres()
++
+ 	ps = DocType("Payment Schedule")
+-	for parenttype in ("Sales Invoice", "Purchase Invoice", "Sales Order", "Purchase Order"):
++	for parenttype in PARENT_DOCTYPES:
+ 		parent = DocType(parenttype)
+ 		settled = ps.paid_amount + ps.discounted_amount
+ 		outstanding = ps.payment_amount - settled
+@@ -24,3 +30,25 @@ def execute():
+ 				& (settled < ps.payment_amount)
+ 			)
+ 		).run()
++
++
++def execute_on_postgres():
++	for parenttype in PARENT_DOCTYPES:
++		frappe.db.sql(
++			f"""
++			UPDATE "tabPayment Schedule" AS ps
++			SET
++				outstanding = ps.payment_amount - (ps.paid_amount + ps.discounted_amount),
++				base_payment_amount = ps.payment_amount * parent.conversion_rate,
++				base_outstanding =
++					(ps.payment_amount - (ps.paid_amount + ps.discounted_amount)) * parent.conversion_rate
++			FROM "tab{parenttype}" AS parent
++			WHERE ps.parent = parent.name
++				AND ps.parenttype = %s
++				AND parent.docstatus = 1
++				AND ps.invoice_portion = 0
++				AND ps.outstanding = 0
++				AND (ps.paid_amount + ps.discounted_amount) < ps.payment_amount
++			""",
++			(parenttype,),
++		)
