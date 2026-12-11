@@ -12,6 +12,7 @@ repository root (`apps/frappe` or `apps/erpnext` in the image).
 | `erpnext/0003-plaid-24-month-history.patch` | Requests 730 days of transaction history (`transactions.days_requested`, Plaid's maximum; the default is 90) when a bank login is linked. Plaid fixes the history length at link time, so logins linked before this patch keep their 90 days until they are removed and linked again. The link request is posted with `client.post` because plaid-python 7 drops the `transactions` field from `LinkToken.create`. An account's first sync now reads 730 days back instead of 12 months, and linking an existing Bank Account to a new Plaid login clears its last sync date so the next sync reads the new login's whole history. Applies after `0001`. |
 | `erpnext/0004-plaid-link-accounts-across-companies.patch` | One bank login can hold accounts of several companies, but the link screen asks for a single company and upstream only looks for existing Bank Accounts inside that company, so the others were created a second time. `get_existing_bank_account` now also finds a company account under any company: by Plaid account id, then by name, then by bank + mask when exactly one account matches. The account is updated where it is; its company is not changed. Applies after `0003`. |
 | `erpnext/0005-plaid-remove-item-on-delete.patch` | Deleting a `Plaid Item` record calls Plaid `/item/remove` for its access token, so a login that was linked again does not stay connected (and billed) at Plaid. Skipped when another Plaid Item record of the same bank holds the same token (records created from one legacy Bank token). A failure at Plaid is logged and does not block the delete. Frappe itself refuses the delete while a Bank Account still links to the record. |
+| `erpnext/0006-plaid-sync-long-histories.patch` | Three changes to the transaction sync. (1) Each account's sync job is queued on `long` with a 3600 second limit; the default queue stops a job after 300 seconds, and a stopped job rolled back every line it had stored. (2) The sync commits after every 50 stored lines, so a stopped job keeps its progress and the next sync continues (stored lines are skipped by transaction id). (3) For a Bank Account whose Plaid Item was created in the last 3 days, every sync reads the full 730 day window instead of starting at "Last Integration Date", because Plaid delivers older history some time after a link. Applies after `0004`. |
 
 ## What the patches were made against
 
@@ -87,8 +88,9 @@ hardening of the Plaid endpoints:
   statement cycles for cards.
 - Plaid prepares older history in the background after a link. A sync run before it is ready
   stores only the recent lines and moves the account's "Last Integration Date" forward, and later
-  syncs start from that date. To fetch the older lines, clear "Last Integration Date" on the Bank
-  Account and sync again; lines already stored for the same login are skipped by transaction id.
+  syncs start from that date. Patch `0006` avoids this for three days after a link by reading the
+  whole window each time. After that, to fetch older lines, clear "Last Integration Date" on the
+  Bank Account and sync again; lines already stored for the same login are skipped by transaction id.
 - A new login has new transaction ids, so lines stored through the old login are not recognised
   and arrive again. Remove the old copies before reconciling.
 

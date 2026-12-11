@@ -1,0 +1,82 @@
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+index e608f81..3b25831 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
++++ b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+@@ -272,14 +272,34 @@ def add_account_subtype(account_subtype):
+ 		frappe.throw(frappe.get_traceback())
+ 
+ 
++# a login counts as newly linked for this many days (see sync_transactions)
++RECENT_LINK_DAYS = 3
++# Bank Transactions stored between commits during a sync
++SYNC_COMMIT_EVERY = 50
++# time limit for one account's sync job, in seconds (the queue default is 300)
++SYNC_JOB_TIMEOUT = 3600
++
++
++def linked_recently(bank_account: str) -> bool:
++	"""True while the Bank Account's Plaid login was linked in the last RECENT_LINK_DAYS days."""
++	plaid_item = frappe.db.get_value("Bank Account", bank_account, "plaid_item")
++	if not plaid_item:
++		return False
++	linked_on = frappe.db.get_value("Plaid Item", plaid_item, "creation")
++	return bool(linked_on) and getdate(linked_on) >= getdate(add_days(today(), -RECENT_LINK_DAYS))
++
++
+ def sync_transactions(bank, bank_account):
+ 	"""Sync transactions based on the last integration date as the start date, after sync is completed
+ 	add the transaction date of the oldest transaction as the last integration date."""
+ 	last_transaction_date = frappe.db.get_value("Bank Account", bank_account, "last_integration_date")
+-	if last_transaction_date:
++	if last_transaction_date and not linked_recently(bank_account):
+ 		start_date = formatdate(last_transaction_date, "YYYY-MM-dd")
+ 	else:
+-		# first sync of this account: ask for everything Plaid holds for the login (24 months at most)
++		# first sync of this account, or a login linked in the last few days: ask for everything
++		# Plaid holds for the login (24 months at most). Plaid prepares older history in the
++		# background after a link, so an early sync sees only recent lines; reading the whole
++		# window again picks up the rest. Lines already stored are skipped by transaction id.
+ 		start_date = formatdate(add_days(today(), -TRANSACTION_HISTORY_DAYS), "YYYY-MM-dd")
+ 	end_date = formatdate(today(), "YYYY-MM-dd")
+ 
+@@ -289,13 +309,16 @@ def sync_transactions(bank, bank_account):
+ 		)
+ 
+ 		result = []
++		stored_since_commit = 0
+ 		if transactions:
+ 			for transaction in reversed(transactions):
+ 				# per-transaction savepoint: a failed insert/submit must not discard the Bank
+ 				# Transactions already synced this run (MariaDB keeps them) nor poison the txn on Postgres
+ 				frappe.db.savepoint("plaid_sync_txn")
+ 				try:
+-					result += new_bank_transaction(transaction)
++					stored = new_bank_transaction(transaction)
++					result += stored
++					stored_since_commit += len(stored)
+ 				except Exception:
+ 					# skip the row so one bad transaction does not block the rest of the account's sync
+ 					frappe.db.rollback(save_point="plaid_sync_txn")
+@@ -307,6 +330,13 @@ def sync_transactions(bank, bank_account):
+ 						reference_name=bank_account,
+ 					)
+ 
++				if stored_since_commit >= SYNC_COMMIT_EVERY:
++					# keep what is stored so far: a long history must not be lost if the job is
++					# stopped (time limit, restart). The next sync continues from here because
++					# stored lines are skipped by transaction id.
++					frappe.db.commit()
++					stored_since_commit = 0
++
+ 		if result:
+ 			last_transaction_date = frappe.db.get_value("Bank Transaction", result.pop(), "date")
+ 
+@@ -466,6 +496,8 @@ def enqueue_synchronization():
+ 	for plaid_account in plaid_accounts:
+ 		frappe.enqueue(
+ 			"erpnext.erpnext_integrations.doctype.plaid_settings.plaid_settings.sync_transactions",
++			queue="long",
++			timeout=SYNC_JOB_TIMEOUT,
+ 			bank=plaid_account.bank,
+ 			bank_account=plaid_account.name,
+ 		)

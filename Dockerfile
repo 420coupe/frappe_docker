@@ -20,6 +20,9 @@ FROM frappe/erpnext:${ERPNEXT_VERSION}
 #       instead of creating copies under the company picked on the link screen.
 #   patches/erpnext/0005-plaid-remove-item-on-delete.patch
 #       Deleting a Plaid Item record also removes that login at Plaid.
+#   patches/erpnext/0006-plaid-sync-long-histories.patch
+#       Sync jobs run on the long queue with a one-hour limit, save every 50 lines, and
+#       re-read the whole history window for logins linked in the last three days.
 #
 # The patches are applied with `git apply`, which is all-or-nothing per patch:
 # if the upstream files have changed so that a patch no longer fits, the build
