@@ -12,6 +12,9 @@ FROM frappe/erpnext:${ERPNEXT_VERSION}
 #   patches/erpnext/0002-postgres-zero-portion-payment-terms-migration.patch
 #       Lets one upstream migration patch run on PostgreSQL (UPDATE ... JOIN is
 #       MariaDB-only). Without it `bench migrate` from v16 stops at that patch.
+#   patches/erpnext/0003-plaid-24-month-history.patch
+#       Asks Plaid for 24 months of transaction history when a bank login is linked
+#       (Plaid's default is 90 days) and reads that whole window on an account's first sync.
 #
 # The patches are applied with `git apply`, which is all-or-nothing per patch:
 # if the upstream files have changed so that a patch no longer fits, the build

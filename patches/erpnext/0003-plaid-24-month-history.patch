@@ -1,0 +1,81 @@
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py
+index 15a5ce0..963f646 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py
++++ b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py
+@@ -5,6 +5,10 @@ import frappe
+ from frappe import _
+ 
+ 
++# Days of transaction history requested from Plaid when a login is linked (Plaid's maximum).
++TRANSACTION_HISTORY_DAYS = 730
++
++
+ class PlaidConnector:
+ 	def __init__(self, access_token=None):
+ 		import plaid
+@@ -50,6 +54,9 @@ class PlaidConnector:
+ 					"client_id": self.settings.plaid_client_id,
+ 					"secret": self.settings.plaid_secret,
+ 					"products": self.products,
++					# Plaid fixes the amount of history when a login is first linked: 90 days
++					# unless more is asked for here, 730 days at most. It cannot be raised later.
++					"transactions": {"days_requested": TRANSACTION_HISTORY_DAYS},
+ 				}
+ 			)
+ 
+@@ -60,8 +67,13 @@ class PlaidConnector:
+ 
+ 		token_request = self.get_token_request(update_mode)
+ 
++		# plaid-python 7 forwards only a fixed list of fields from LinkToken.create and drops
++		# "transactions", so the request is posted directly. client.post adds the client id and
++		# the decrypted secret itself, so they are left out of the body here.
++		body = {k: v for k, v in token_request.items() if k not in ("client_id", "secret")}
++
+ 		try:
+-			response = self.client.LinkToken.create(token_request)
++			response = self.client.post("/link/token/create", body)
+ 		except InvalidRequestError:
+ 			frappe.log_error("Plaid: Invalid request error")
+ 			frappe.msgprint(_("Please check your Plaid client ID and secret values"))
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+index 220b46c..fbea6f2 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
++++ b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+@@ -8,10 +8,13 @@ from frappe import _
+ from frappe.desk.doctype.tag.tag import add_tag
+ from frappe.model.document import Document
+ from frappe.model.naming import append_number_if_name_exists
+-from frappe.utils import add_months, formatdate, getdate, sbool, today
++from frappe.utils import add_days, formatdate, getdate, sbool, today
+ from frappe.utils.password import get_decrypted_password
+ 
+-from erpnext.erpnext_integrations.doctype.plaid_settings.plaid_connector import PlaidConnector
++from erpnext.erpnext_integrations.doctype.plaid_settings.plaid_connector import (
++	TRANSACTION_HISTORY_DAYS,
++	PlaidConnector,
++)
+ 
+ 
+ class PlaidSettings(Document):
+@@ -201,6 +204,10 @@ def add_bank_accounts(
+ 				}
+ 				if plaid_item:
+ 					update_data["plaid_item"] = plaid_item
++				if existing_account.integration_id != account["id"]:
++					# linked again as a new Plaid login: the next sync starts from the beginning
++					# of the new login's history instead of from the old login's last sync date
++					update_data["last_integration_date"] = None
+ 				existing_account.update(update_data)
+ 				existing_account.save()
+ 				result.append(existing_bank_account)
+@@ -247,7 +254,8 @@ def sync_transactions(bank, bank_account):
+ 	if last_transaction_date:
+ 		start_date = formatdate(last_transaction_date, "YYYY-MM-dd")
+ 	else:
+-		start_date = formatdate(add_months(today(), -12), "YYYY-MM-dd")
++		# first sync of this account: ask for everything Plaid holds for the login (24 months at most)
++		start_date = formatdate(add_days(today(), -TRANSACTION_HISTORY_DAYS), "YYYY-MM-dd")
+ 	end_date = formatdate(today(), "YYYY-MM-dd")
+ 
+ 	try:
