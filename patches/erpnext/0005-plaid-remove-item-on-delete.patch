@@ -1,0 +1,46 @@
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.py b/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.py
+index 7c83be0..750121c 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.py
++++ b/erpnext/erpnext_integrations/doctype/plaid_item/plaid_item.py
+@@ -1,7 +1,9 @@
+ # Copyright (c) 2024, Frappe Technologies Pvt. Ltd. and contributors
+ # For license information, please see license.txt
+ 
++import frappe
+ from frappe.model.document import Document
++from frappe.utils.password import get_decrypted_password
+ 
+ 
+ class PlaidItem(Document):
+@@ -20,4 +22,30 @@ class PlaidItem(Document):
+ 		last_sync: DF.Datetime | None
+ 
+ 	# end: auto-generated types
+-	pass
++
++	def on_trash(self):
++		"""Deleting the record also removes the login at Plaid.
++
++		Plaid keeps a login ("Item") connected until it is removed through the API. A login
++		that was linked again leaves its old Item behind, so deleting the old record here is
++		what disconnects it. Frappe refuses the delete while a Bank Account still points to it.
++		"""
++		access_token = self.get_password("access_token", raise_exception=False)
++		if not access_token:
++			return
++
++		# records created from the same legacy Bank token share one Plaid login: keep the
++		# login while another record still uses the token
++		for other in frappe.get_all(
++			"Plaid Item", filters={"bank": self.bank, "name": ["!=", self.name]}, pluck="name"
++		):
++			if get_decrypted_password("Plaid Item", other, "access_token", raise_exception=False) == access_token:
++				return
++
++		from erpnext.erpnext_integrations.doctype.plaid_settings.plaid_connector import PlaidConnector
++
++		try:
++			PlaidConnector(access_token).client.Item.remove(access_token)
++		except Exception:
++			# the record is still deleted: a token Plaid no longer accepts must not block cleanup
++			frappe.log_error("Plaid: Item could not be removed at Plaid")

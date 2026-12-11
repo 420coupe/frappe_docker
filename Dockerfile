@@ -15,6 +15,11 @@ FROM frappe/erpnext:${ERPNEXT_VERSION}
 #   patches/erpnext/0003-plaid-24-month-history.patch
 #       Asks Plaid for 24 months of transaction history when a bank login is linked
 #       (Plaid's default is 90 days) and reads that whole window on an account's first sync.
+#   patches/erpnext/0004-plaid-link-accounts-across-companies.patch
+#       Linking a bank login updates accounts that already exist under another company
+#       instead of creating copies under the company picked on the link screen.
+#   patches/erpnext/0005-plaid-remove-item-on-delete.patch
+#       Deleting a Plaid Item record also removes that login at Plaid.
 #
 # The patches are applied with `git apply`, which is all-or-nothing per patch:
 # if the upstream files have changed so that a patch no longer fits, the build

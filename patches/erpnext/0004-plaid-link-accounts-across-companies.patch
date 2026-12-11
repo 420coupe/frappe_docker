@@ -1,0 +1,58 @@
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+index fbea6f2..e608f81 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
++++ b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+@@ -140,7 +140,9 @@ def add_bank_accounts(
+ 			add_account_subtype(account["subtype"])
+ 
+ 		bank_account_name = "{} - {}".format(account["name"], bank["bank_name"])
+-		existing_bank_account = get_existing_bank_account(account["id"], bank_account_name, company)
++		existing_bank_account = get_existing_bank_account(
++			account["id"], bank_account_name, company, bank=bank["bank_name"], mask=account.get("mask")
++		)
+ 
+ 		if not existing_bank_account:
+ 			try:
+@@ -224,13 +226,36 @@ def add_bank_accounts(
+ 	return result
+ 
+ 
+-def get_existing_bank_account(integration_id: str, bank_account_name: str, company: str) -> str | None:
+-	"""Return the company's Bank Account already linked to this Plaid account, or one with the same name."""
+-	return frappe.db.get_value(
+-		"Bank Account", {"integration_id": integration_id, "company": company}
+-	) or frappe.db.get_value(
+-		"Bank Account", {"name": bank_account_name, "is_company_account": 1, "company": company}
++def get_existing_bank_account(
++	integration_id: str,
++	bank_account_name: str,
++	company: str,
++	bank: str | None = None,
++	mask: str | None = None,
++) -> str | None:
++	"""Return the Bank Account already linked to this Plaid account, or the one it stands for.
++
++	The chosen company is tried first. A company account that already exists under another company
++	is returned as well: one bank login can hold accounts of several companies while the link screen
++	asks for a single company, and such an account is updated where it is instead of being created
++	a second time under the chosen company. Order: Plaid account id, then name, then bank + mask
++	(only when exactly one account matches).
++	"""
++	existing = (
++		frappe.db.get_value("Bank Account", {"integration_id": integration_id, "company": company})
++		or frappe.db.get_value(
++			"Bank Account", {"name": bank_account_name, "is_company_account": 1, "company": company}
++		)
++		or frappe.db.get_value("Bank Account", {"integration_id": integration_id, "is_company_account": 1})
++		or frappe.db.get_value("Bank Account", {"name": bank_account_name, "is_company_account": 1})
++	)
++	if existing or not (bank and mask):
++		return existing
++
++	same_mask = frappe.db.get_all(
++		"Bank Account", filters={"bank": bank, "mask": mask, "is_company_account": 1}, pluck="name"
+ 	)
++	return same_mask[0] if len(same_mask) == 1 else None
+ 
+ 
+ def add_account_type(account_type):
